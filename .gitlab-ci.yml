@@ -4,8 +4,11 @@
 # 更新后（上游合入、PR、或在 GitHub 上直接提交），由这个定时任务拉回来，省得手动
 # `git fetch github && git push origin`。
 #
-# 单向：只在 CI 里做 `git fetch GitHub → git push iris`，不会往 GitHub 写任何东西，
-# 因此不需要 GitHub PAT。
+# 单向：CI 里只做 `fetch GitHub → push iris`，不往 GitHub 写，因此不需要 GitHub PAT。
+#
+# 覆盖规则（重要）：默认**只做快进**。GitHub 上有新提交、iris 能快进时直接推；
+# 如果两边分叉（iris 上也有 GitHub 没有的提交），只打印 DIVERGED 并以失败结束，
+# 不会把 iris 的提交冲掉。确实要以 GitHub 为准覆盖时，把 MIRROR_FORCE 设成 true。
 #
 # ---------------------------- 一次性配置 ----------------------------
 # 1. Settings → CI/CD → Variables（勾 Masked）：
@@ -32,6 +35,8 @@ variables:
   MIRROR_TAGS: "true"
   # true = 缺令牌 / 有分支没同步 就判失败；false = 打印 SKIP 后正常退出。
   MIRROR_STRICT: "true"
+  # false（默认）= 只快进，分叉就报警不动；true = 以 GitHub 为准强制覆盖 iris。
+  MIRROR_FORCE: "false"
 
 "mirror:from-github":
   stage: mirror
@@ -78,6 +83,7 @@ variables:
       echo "source   : $MIRROR_FROM"
       echo "target   : $iris_url"
       echo "branches : $MIRROR_BRANCHES"
+      echo "mode     : $([ "${MIRROR_FORCE:-false}" = "true" ] && echo "force（以源为准）" || echo "fast-forward（分叉不覆盖）")"
 
       if [ -z "$token" ]; then
         echo "缺少 MIRROR_PUSH_TOKEN（项目访问令牌，write_repository），无法推回受保护的 main。"
@@ -91,26 +97,55 @@ variables:
 
       git remote add source "$MIRROR_FROM"
       git fetch --prune --tags --no-write-fetch-head source
+      git fetch --prune --no-write-fetch-head "$iris_url" "+refs/heads/*:refs/remotes/target/*"
 
       changed=0
+      problems=0
       for branch in $(list_branches "$MIRROR_BRANCHES"); do
         if ! git rev-parse --verify --quiet "refs/remotes/source/${branch}" >/dev/null; then
           echo "missing in source: ${branch}（跳过，不镜像删除）"
           continue
         fi
-        local_sha="$(git rev-parse "refs/remotes/source/${branch}")"
-        remote_sha="$(git ls-remote "$iris_url" "refs/heads/${branch}" 2>/dev/null | awk 'NR==1{print $1}' || true)"
-        if [ "$local_sha" = "$remote_sha" ]; then
-          echo "unchanged: ${branch} ${local_sha}"
+        src_sha="$(git rev-parse "refs/remotes/source/${branch}")"
+        tgt_sha="$(git rev-parse --verify --quiet "refs/remotes/target/${branch}" || true)"
+
+        if [ "$src_sha" = "$tgt_sha" ]; then
+          echo "unchanged: ${branch} ${src_sha}"
           continue
         fi
-        echo "sync ${branch}: ${remote_sha:-<none>} -> ${local_sha}"
-        git push --force "$iris_url" "refs/remotes/source/${branch}:refs/heads/${branch}"
-        changed=1
+
+        if [ -z "$tgt_sha" ]; then
+          echo "create ${branch}: -> ${src_sha}"
+          git push "$iris_url" "refs/remotes/source/${branch}:refs/heads/${branch}"
+          changed=1
+          continue
+        fi
+
+        if git merge-base --is-ancestor "$tgt_sha" "$src_sha"; then
+          echo "fast-forward ${branch}: ${tgt_sha} -> ${src_sha}"
+          git push "$iris_url" "refs/remotes/source/${branch}:refs/heads/${branch}"
+          changed=1
+          continue
+        fi
+
+        echo "DIVERGED ${branch}: iris=${tgt_sha} github=${src_sha}（两边各有对方没有的提交）"
+        if [ "${MIRROR_FORCE:-false}" = "true" ]; then
+          echo "MIRROR_FORCE=true，强制以 GitHub 为准覆盖 ${branch}"
+          git push --force "$iris_url" "refs/remotes/source/${branch}:refs/heads/${branch}"
+          changed=1
+        else
+          echo "不覆盖。要手动合并：git fetch origin && git merge github/${branch}；"
+          echo "确实要以 GitHub 为准：本次 pipeline 手动运行并把 MIRROR_FORCE 设为 true。"
+          problems=1
+        fi
       done
 
       if [ "$MIRROR_TAGS" = "true" ]; then
-        git push --force --tags "$iris_url" || echo "tags: 无新增或推送失败（无 tag 时属正常）"
+        git push --tags "$iris_url" || echo "tags: 有冲突或推送失败（tag 不强制覆盖）"
       fi
 
+      if [ "$problems" = "1" ]; then
+        echo "结果：有分叉未处理。"
+        exit 1
+      fi
       echo "结果：$([ "$changed" = "1" ] && echo "已同步" || echo "无变化")。"
