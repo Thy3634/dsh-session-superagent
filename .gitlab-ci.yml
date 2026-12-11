@@ -76,7 +76,7 @@ variables:
         printf 'https://%s:%s@%s\n' "$user" "$token" "$cred_host" >> "${HOME}/.git-credentials"
       }
 
-.mirror-from-github:
+"mirror:from-github":
   extends: .mirror-base
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
@@ -141,7 +141,7 @@ variables:
         echo "结果：全部已同步。"
       fi
 
-.mirror-to-github:
+"mirror:to-github":
   extends: .mirror-base
   # 反向推送只手动：定时双向会互相覆盖。
   rules:
