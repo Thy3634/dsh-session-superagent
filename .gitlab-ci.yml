@@ -1,29 +1,23 @@
-# 镜像流水线：GitHub ↔ iris 双向同步，但只有「主写侧」定时跑，避免互相覆盖。
+# 镜像流水线：把 GitHub 的提交定时拉回 iris（单向，不反向推送）。
 #
-# 背景：iris 已是日常 origin（本地 `origin` 指 iris，GitHub 分叉指 `github`），
-# 上游 / PR 仍发生在 GitHub。GitLab 自带的 Pull / Push mirroring 在自建实例上不一定开，
-# 这里用 CI 显式 fetch + push，日志可查、可手动补跑。
+# 背景：iris 是 origin（本地 `origin` 指 iris，GitHub 分叉指 `github`）；代码在 GitHub 侧
+# 更新后（上游合入、PR、或在 GitHub 上直接提交），由这个定时任务拉回来，省得手动
+# `git fetch github && git push origin`。
 #
-# 两个任务严格分工（iris 是主写侧，所以默认把 iris 推到 GitHub，而不是反过来）：
-#   mirror:to-github     iris → GitHub   定时计划自动跑（每 30 分钟 / 每天自定）
-#   mirror:from-github   GitHub → iris   只手动点，避免把 GitHub 的旧提交盖回 iris
-#
-# 方向为什么这样定：iris 已是 origin，日常提交都进 iris；如果定时任务反过来把 GitHub
-# 的旧内容 force 回 iris，每天都会把新工作回退掉。要「拉上游」时手点 from-github 即可。
+# 单向：只在 CI 里做 `git fetch GitHub → git push iris`，不会往 GitHub 写任何东西，
+# 因此不需要 GitHub PAT。
 #
 # ---------------------------- 一次性配置 ----------------------------
-# 1. Settings → CI/CD → Variables（都勾 Masked）：
-#      MIRROR_PUSH_TOKEN    项目访问令牌（Settings → Access tokens，作用域 write_repository）。
-#                           手动「GitHub → iris」时用：推受保护的 main 必须用它，
-#                           CI_JOB_TOKEN 推保护分支会被拒。
-#      GITHUB_MIRROR_TOKEN  GitHub classic PAT（repo 权限）。定时「iris → GitHub」用它。
+# 1. Settings → CI/CD → Variables（勾 Masked）：
+#      MIRROR_PUSH_TOKEN   项目访问令牌（Settings → Access tokens，write_repository）。
+#                          `main` 是受保护分支，CI_JOB_TOKEN 推不进去，必须用令牌。
 # 2. Settings → CI/CD → Pipeline schedules 新建（示例：每 30 分钟），目标分支 main。
 #    不建计划就只能手动 Run pipeline。
-# 3. 需要一台可用 runner（共享或项目级，docker 执行器）。本仓库目前没有项目级 runner；
-#    内网拉不到 Docker Hub 时，把 image 换成本地镜像，或改用 shell runner。
+# 3. 需要一台能连 GitHub 的 runner（docker 执行器）。
+#    image 用内网 Docker Hub 代理里的 node:22（自带 git，本机已有该镜像），
+#    避免依赖 Docker Hub 直连；换别的镜像时确保镜像里带 git。
 #
-# 没配 MIRROR_PUSH_TOKEN 时，from-github 只比对并打印 SKIP（不红、不改仓库）；
-# 想让缺令牌直接失败，把 MIRROR_STRICT 设为 true。
+# 缺 MIRROR_PUSH_TOKEN 时默认直接失败（MIRROR_STRICT=true），避免“绿着但什么都没同步”。
 # 令牌只写进 runner 的 ~/.git-credentials，不进 URL、不进日志、不回显。
 stages:
   - mirror
@@ -31,22 +25,27 @@ stages:
 variables:
   # 不 clone 本仓库：镜像任务只用空临时仓库，省时间也不碰工作区。
   GIT_STRATEGY: "none"
-  # 镜像对端（GitHub 分叉）。换上游 / 换仓库只改这里，两个任务共用。
+  # 拉取来源（GitHub 分叉）。换上游 / 换仓库只改这里。
   MIRROR_FROM: "https://github.com/Thy3634/dsh-session-superagent.git"
   # 要同步的分支，空格分隔；填 * 表示源仓库全部远端分支。
   MIRROR_BRANCHES: "main feat/gitlab-third-provider"
-  # iris → GitHub 用；留空则沿用 MIRROR_BRANCHES。
-  MIRROR_TO_BRANCHES: "main feat/gitlab-third-provider"
   MIRROR_TAGS: "true"
-  MIRROR_STRICT: "false"
+  # true = 缺令牌 / 有分支没同步 就判失败；false = 打印 SKIP 后正常退出。
+  MIRROR_STRICT: "true"
 
-.mirror-base:
+"mirror:from-github":
   stage: mirror
   image:
-    name: alpine/git:latest
+    # node:22 官方镜像基于 buildpack-deps，自带 git；走内网代理，不依赖 Docker Hub 直连
+    name: af.hikvision.com.cn/docker-official-proxy/library/node:22
     entrypoint: [""]
   timeout: 15m
   interruptible: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+      allow_failure: true
   before_script:
     - |
       set -eu
@@ -62,7 +61,7 @@ variables:
       # 凭据走 store 文件，URL 里不出现令牌
       git config --global credential.helper store
 
-      # 把空格分隔的分支名换成一行一个
+      # 空格分隔的分支名 → 一行一个
       list_branches() {
         if [ "${1:-}" = "*" ]; then
           git for-each-ref --format='%(refname:strip=3)' refs/remotes/source | grep -v '^HEAD$' || true
@@ -70,41 +69,30 @@ variables:
           printf '%s\n' ${1:-} | sed '/^$/d'
         fi
       }
-
-      # 记一条凭据：host 从 URL 里取，避免把令牌拼进 remote 地址
-      credential_add() {
-        url="$1"
-        user="$2"
-        token="$3"
-        cred_host="$(printf '%s' "$url" | sed -E 's#^[a-z]+://([^/]+)/.*#\1#')"
-        printf 'https://%s:%s@%s\n' "$user" "$token" "$cred_host" >> "${HOME}/.git-credentials"
-      }
-
-"mirror:from-github":
-  extends: .mirror-base
-  # 只手动：定时任务的方向是 iris → GitHub；反过来定时会把 iris 的新提交回退。
-  # 需要「拉上游」时在 Pipelines → Run pipeline 里手点这个 job。
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "web"'
-      when: manual
-      allow_failure: true
   script:
     - |
       set -eu
       token="${MIRROR_PUSH_TOKEN:-}"
       iris_url="https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
-      if [ -n "$token" ]; then
-        credential_add "$iris_url" oauth2 "$token"
-      fi
 
       echo "source   : $MIRROR_FROM"
       echo "target   : $iris_url"
       echo "branches : $MIRROR_BRANCHES"
 
+      if [ -z "$token" ]; then
+        echo "缺少 MIRROR_PUSH_TOKEN（项目访问令牌，write_repository），无法推回受保护的 main。"
+        if [ "${MIRROR_STRICT:-true}" = "true" ]; then
+          exit 1
+        fi
+        echo "MIRROR_STRICT=false，本次跳过。"
+        exit 0
+      fi
+      printf 'https://oauth2:%s@%s\n' "$token" "$(printf '%s' "$iris_url" | sed -E 's#^https://([^/]+)/.*#\1#')" >> "${HOME}/.git-credentials"
+
       git remote add source "$MIRROR_FROM"
       git fetch --prune --tags --no-write-fetch-head source
 
-      skipped=0
+      changed=0
       for branch in $(list_branches "$MIRROR_BRANCHES"); do
         if ! git rev-parse --verify --quiet "refs/remotes/source/${branch}" >/dev/null; then
           echo "missing in source: ${branch}（跳过，不镜像删除）"
@@ -116,77 +104,13 @@ variables:
           echo "unchanged: ${branch} ${local_sha}"
           continue
         fi
-        if [ -z "$token" ]; then
-          echo "SKIP ${branch}: iris=${remote_sha:-<none>} <- source=${local_sha}（缺 MIRROR_PUSH_TOKEN）"
-          skipped=1
-          continue
-        fi
         echo "sync ${branch}: ${remote_sha:-<none>} -> ${local_sha}"
         git push --force "$iris_url" "refs/remotes/source/${branch}:refs/heads/${branch}"
+        changed=1
       done
 
       if [ "$MIRROR_TAGS" = "true" ]; then
-        if [ -z "$token" ]; then
-          echo "SKIP tags（缺 MIRROR_PUSH_TOKEN）"
-          skipped=1
-        else
-          git push --force --tags "$iris_url" || echo "tags: 无新增或推送失败（无 tag 时属正常）"
-        fi
+        git push --force --tags "$iris_url" || echo "tags: 无新增或推送失败（无 tag 时属正常）"
       fi
 
-      if [ "$skipped" = "1" ]; then
-        echo "结果：存在未同步分支。"
-        if [ "${MIRROR_STRICT:-false}" = "true" ]; then
-          echo "MIRROR_STRICT=true，按失败处理。"
-          exit 1
-        fi
-      else
-        echo "结果：全部已同步。"
-      fi
-
-"mirror:to-github":
-  extends: .mirror-base
-  # iris 是主写侧：定时自动把结果推到 GitHub；手动 Run pipeline 时也留一个可点入口。
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule"'
-    - if: '$CI_PIPELINE_SOURCE == "web"'
-      when: manual
-      allow_failure: true
-  script:
-    - |
-      set -eu
-      token="${GITHUB_MIRROR_TOKEN:-}"
-      if [ -z "$token" ]; then
-        echo "缺少 GITHUB_MIRROR_TOKEN（GitHub PAT，repo 权限），本次不推送。"
-        exit 0
-      fi
-      branches="${MIRROR_TO_BRANCHES:-$MIRROR_BRANCHES}"
-      iris_url="https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
-      credential_add "$iris_url" gitlab-ci-token "$CI_JOB_TOKEN"
-      credential_add "$MIRROR_FROM" x-access-token "$token"
-
-      echo "source   : $iris_url"
-      echo "target   : $MIRROR_FROM"
-      echo "branches : $branches"
-
-      git remote add source "$iris_url"
-      git fetch --prune --tags --no-write-fetch-head source
-
-      for branch in $(list_branches "$branches"); do
-        if ! git rev-parse --verify --quiet "refs/remotes/source/${branch}" >/dev/null; then
-          echo "missing locally: ${branch}（跳过）"
-          continue
-        fi
-        local_sha="$(git rev-parse "refs/remotes/source/${branch}")"
-        remote_sha="$(git ls-remote "$MIRROR_FROM" "refs/heads/${branch}" 2>/dev/null | awk 'NR==1{print $1}' || true)"
-        if [ "$local_sha" = "$remote_sha" ]; then
-          echo "unchanged: ${branch} ${local_sha}"
-          continue
-        fi
-        echo "push ${branch}: ${remote_sha:-<none>} -> ${local_sha}"
-        git push --force "$MIRROR_FROM" "refs/remotes/source/${branch}:refs/heads/${branch}"
-      done
-
-      if [ "$MIRROR_TAGS" = "true" ]; then
-        git push --force --tags "$MIRROR_FROM" || echo "tags: 无新增或推送失败（无 tag 时属正常）"
-      fi
+      echo "结果：$([ "$changed" = "1" ] && echo "已同步" || echo "无变化")。"
