@@ -121,6 +121,13 @@ variables:
           continue
         fi
 
+        if git merge-base --is-ancestor "$src_sha" "$tgt_sha"; then
+          # iris 已经包含 GitHub 的全部提交（本地领先），没有可拉的东西
+          ahead="$(git rev-list --count "${src_sha}..${tgt_sha}")"
+          echo "up-to-date ${branch}: iris 领先 GitHub ${ahead} 个提交，无需同步"
+          continue
+        fi
+
         if git merge-base --is-ancestor "$tgt_sha" "$src_sha"; then
           echo "fast-forward ${branch}: ${tgt_sha} -> ${src_sha}"
           git push "$iris_url" "refs/remotes/source/${branch}:refs/heads/${branch}"
