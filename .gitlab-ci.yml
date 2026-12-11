@@ -66,6 +66,12 @@ variables:
       # 凭据走 store 文件，URL 里不出现令牌
       git config --global credential.helper store
 
+      # 内网 iris 用 HIK 自签根 CA，容器里没有。IRIS_CA_CERT 是 file 类型变量（值是路径），
+      # 只对 iris 这个 URL 生效，避免 GitHub 的公网证书被这份 CA 覆盖掉。
+      if [ -n "${IRIS_CA_CERT:-}" ]; then
+        git config --global "http.https://${host}/.sslCAInfo" "$IRIS_CA_CERT"
+      fi
+
       # 空格分隔的分支名 → 一行一个
       list_branches() {
         if [ "${1:-}" = "*" ]; then
