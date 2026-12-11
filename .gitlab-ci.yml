@@ -4,15 +4,19 @@
 # 上游 / PR 仍发生在 GitHub。GitLab 自带的 Pull / Push mirroring 在自建实例上不一定开，
 # 这里用 CI 显式 fetch + push，日志可查、可手动补跑。
 #
-# 两个任务严格分工：
-#   mirror:from-github   GitHub → iris   默认方向：定时计划触发（每天/每 30 分钟自定）
-#   mirror:to-github     iris → GitHub   只手动触发（web），避免和上面互相回退
+# 两个任务严格分工（iris 是主写侧，所以默认把 iris 推到 GitHub，而不是反过来）：
+#   mirror:to-github     iris → GitHub   定时计划自动跑（每 30 分钟 / 每天自定）
+#   mirror:from-github   GitHub → iris   只手动点，避免把 GitHub 的旧提交盖回 iris
+#
+# 方向为什么这样定：iris 已是 origin，日常提交都进 iris；如果定时任务反过来把 GitHub
+# 的旧内容 force 回 iris，每天都会把新工作回退掉。要「拉上游」时手点 from-github 即可。
 #
 # ---------------------------- 一次性配置 ----------------------------
 # 1. Settings → CI/CD → Variables（都勾 Masked）：
 #      MIRROR_PUSH_TOKEN    项目访问令牌（Settings → Access tokens，作用域 write_repository）。
-#                           用于推回受保护的 main —— CI_JOB_TOKEN 推保护分支会被拒。
-#      GITHUB_MIRROR_TOKEN  GitHub classic PAT（repo 权限），仅反向推送用。
+#                           手动「GitHub → iris」时用：推受保护的 main 必须用它，
+#                           CI_JOB_TOKEN 推保护分支会被拒。
+#      GITHUB_MIRROR_TOKEN  GitHub classic PAT（repo 权限）。定时「iris → GitHub」用它。
 # 2. Settings → CI/CD → Pipeline schedules 新建（示例：每 30 分钟），目标分支 main。
 #    不建计划就只能手动 Run pipeline。
 # 3. 需要一台可用 runner（共享或项目级，docker 执行器）。本仓库目前没有项目级 runner；
@@ -27,11 +31,11 @@ stages:
 variables:
   # 不 clone 本仓库：镜像任务只用空临时仓库，省时间也不碰工作区。
   GIT_STRATEGY: "none"
-  # 镜像源（GitHub 分叉）。换上游 / 换仓库只改这里。
+  # 镜像对端（GitHub 分叉）。换上游 / 换仓库只改这里，两个任务共用。
   MIRROR_FROM: "https://github.com/Thy3634/dsh-session-superagent.git"
   # 要同步的分支，空格分隔；填 * 表示源仓库全部远端分支。
   MIRROR_BRANCHES: "main feat/gitlab-third-provider"
-  # 反向推送（iris → GitHub）用；留空则沿用 MIRROR_BRANCHES。
+  # iris → GitHub 用；留空则沿用 MIRROR_BRANCHES。
   MIRROR_TO_BRANCHES: "main feat/gitlab-third-provider"
   MIRROR_TAGS: "true"
   MIRROR_STRICT: "false"
@@ -78,11 +82,10 @@ variables:
 
 "mirror:from-github":
   extends: .mirror-base
+  # 只手动：定时任务的方向是 iris → GitHub；反过来定时会把 iris 的新提交回退。
+  # 需要「拉上游」时在 Pipelines → Run pipeline 里手点这个 job。
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule"'
     - if: '$CI_PIPELINE_SOURCE == "web"'
-    - if: '$CI_PIPELINE_SOURCE == "api"'
-    - if: '$CI_PIPELINE_SOURCE == "push"'
       when: manual
       allow_failure: true
   script:
@@ -143,8 +146,9 @@ variables:
 
 "mirror:to-github":
   extends: .mirror-base
-  # 反向推送只手动：定时双向会互相覆盖。
+  # iris 是主写侧：定时自动把结果推到 GitHub；手动 Run pipeline 时也留一个可点入口。
   rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
     - if: '$CI_PIPELINE_SOURCE == "web"'
       when: manual
       allow_failure: true
