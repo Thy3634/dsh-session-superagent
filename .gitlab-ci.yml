@@ -1,10 +1,13 @@
-# 镜像流水线：把 GitHub 的提交定时拉回 iris（单向，不反向推送）。
+# 同步流水线：把 GitHub 分叉上的提交定时带回 iris（单向，不反向推送）。
 #
-# 背景：iris 是 origin（本地 `origin` 指 iris，GitHub 分叉指 `github`）；代码在 GitHub 侧
-# 更新后（上游合入、PR、或在 GitHub 上直接提交），由这个定时任务拉回来，省得手动
-# `git fetch github && git push origin`。
+# 定位提醒：iris 上的仓库**不是镜像**，而是基于上游 MYCF711/dsh-session-superagent 的
+# HikLink 适配定制仓库（见 README「本仓库与上游的差异」）。这条流水线只是省掉手工
+# `git fetch github && git push origin`：在 GitHub 分叉上提交或合入上游后，由定时任务带回 iris。
 #
 # 单向：CI 里只做 `fetch GitHub → push iris`，不往 GitHub 写，因此不需要 GitHub PAT。
+#
+# 变量名沿用 `MIRROR_*`（项目 Settings 里已配好 `MIRROR_PUSH_TOKEN` 等，改名要同步改变量，
+# 收益只有好看，所以不动）；阶段 / 任务 / bot 的命名已改成「同步」。
 #
 # 覆盖规则（重要）：默认**只做快进**。GitHub 上有新提交、iris 能快进时直接推；
 # 如果两边分叉（iris 上也有 GitHub 没有的提交），只打印 DIVERGED 并以失败结束，
@@ -23,23 +26,23 @@
 # 缺 MIRROR_PUSH_TOKEN 时默认直接失败（MIRROR_STRICT=true），避免“绿着但什么都没同步”。
 # 令牌只写进 runner 的 ~/.git-credentials，不进 URL、不进日志、不回显。
 stages:
-  - mirror
+  - sync
 
 variables:
-  # 不 clone 本仓库：镜像任务只用空临时仓库，省时间也不碰工作区。
+  # 不 clone 本仓库：同步任务只用空临时仓库，省时间也不碰工作区。
   GIT_STRATEGY: "none"
   # 拉取来源（GitHub 分叉）。换上游 / 换仓库只改这里。
   MIRROR_FROM: "https://github.com/Thy3634/dsh-session-superagent.git"
   # 要同步的分支，空格分隔；填 * 表示源仓库全部远端分支。
-  MIRROR_BRANCHES: "main feat/gitlab-third-provider"
+  MIRROR_BRANCHES: "main feat/gitlab-third-provider feat/hiklink-source"
   MIRROR_TAGS: "true"
   # true = 缺令牌 / 有分支没同步 就判失败；false = 打印 SKIP 后正常退出。
   MIRROR_STRICT: "true"
   # false（默认）= 只快进，分叉就报警不动；true = 以 GitHub 为准强制覆盖 iris。
   MIRROR_FORCE: "false"
 
-"mirror:from-github":
-  stage: mirror
+"sync:from-github":
+  stage: sync
   image:
     # node:22 官方镜像基于 buildpack-deps，自带 git；走内网代理，不依赖 Docker Hub 直连
     name: af.hikvision.com.cn/docker-official-proxy/library/node:22
@@ -56,12 +59,12 @@ variables:
       set -eu
       export GIT_TERMINAL_PROMPT=0
       host="${CI_SERVER_HOST:?CI_SERVER_HOST 缺失}"
-      work="${CI_PROJECT_DIR:-$PWD}/.mirror-work"
+      work="${CI_PROJECT_DIR:-$PWD}/.sync-work"
       rm -rf "$work"
       mkdir -p "$work"
       cd "$work"
       git init --quiet .
-      git config user.name  "iris-mirror-bot"
+      git config user.name  "iris-sync-bot"
       git config user.email "ci@${host}"
       # 凭据走 store 文件，URL 里不出现令牌
       git config --global credential.helper store
@@ -109,7 +112,7 @@ variables:
       problems=0
       for branch in $(list_branches "$MIRROR_BRANCHES"); do
         if ! git rev-parse --verify --quiet "refs/remotes/source/${branch}" >/dev/null; then
-          echo "missing in source: ${branch}（跳过，不镜像删除）"
+          echo "missing in source: ${branch}（跳过，不在 iris 删分支）"
           continue
         fi
         src_sha="$(git rev-parse "refs/remotes/source/${branch}")"
