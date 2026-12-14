@@ -1343,7 +1343,8 @@ window.__ModuleLoader__.load({
     }
     // 三种数据源：/state 里只有 gitee/gitlab 会写 `provider`，缺省即 GitHub。
     // 归一化放在一处，行内编辑、回执标签、Hub 来源标签都从这里取，避免三份判断各自漂移。
-    const WATCHER_PROVIDERS = new Set(['github', 'gitee', 'gitlab'])
+    // 四种数据源：GitHub / Gitee / GitLab 是代码仓库；hiklink 是 IM 会话（条目是消息）。
+    const WATCHER_PROVIDERS = new Set(['github', 'gitee', 'gitlab', 'hiklink'])
     const watcherProviderOf = (watcher) => {
       const provider = watcher && typeof watcher.provider === 'string' ? watcher.provider.toLowerCase() : ''
       return WATCHER_PROVIDERS.has(provider) ? provider : 'github'
@@ -1361,14 +1362,15 @@ window.__ModuleLoader__.load({
         return 'gitlab:' + host + '/' + repo
       }
       if (provider === 'gitee') return 'gitee:' + repo
+      if (provider === 'hiklink') return 'hiklink:' + repo
       return repo
     }
     // Hub 右栏「信息源」标签：三种数据源各两字母。GitLab 是 GL，不能回落到 GH ——
     // 自建实例的守混在 GitHub 里，用户会以为 gh CLI 又坏了。
-    const HUB_SOURCE_TAG = { github: 'GH', gitee: 'GT', gitlab: 'GL' }
+    const HUB_SOURCE_TAG = { github: 'GH', gitee: 'GT', gitlab: 'GL', hiklink: 'HL' }
     // ack 默认值来自 /state.defaultAckLabels（issue #11）；老服务端没有这个字段时仍回落旧字面量。
     // GitLab 标签名允许冒号，和 GitHub 一样用「主理鱼:已处理」；Gitee 不允许冒号才用短横线。
-    const ACK_LABEL_FALLBACK = { github: '主理鱼:已处理', gitee: '主理鱼-已处理', gitlab: '主理鱼:已处理' }
+    const ACK_LABEL_FALLBACK = { github: '主理鱼:已处理', gitee: '主理鱼-已处理', gitlab: '主理鱼:已处理', hiklink: '主理鱼:已处理' }
     const ackLabelFallback = (watcher, defaults) => {
       const provider = watcherProviderOf(watcher)
       const fromState = defaults && typeof defaults[provider] === 'string' ? defaults[provider].trim() : ''
@@ -1413,7 +1415,7 @@ window.__ModuleLoader__.load({
     // label/hint/note/control 的顺序只在这里声明一次；两个调用点只负责提供值与回调。
     const WATCHER_FIELD_SCHEMA = [
       // placeholder 沿用旧写法（更新用例按字面量钉着它）；GitLab 的写法放进可见 hint，避免只会写 GitHub 形式。
-      { key: 'repo', label: '仓库', kind: 'text', modes: ['create'], required: true, placeholder: 'owner/name，或 gitee:owner/name', hint: 'GitHub 写 owner/name；Gitee 写 gitee:owner/name；GitLab 写 gitlab:group/proj（自建实例用 gitlab:host/group/proj）' },
+      { key: 'repo', label: '仓库', kind: 'text', modes: ['create'], required: true, placeholder: 'owner/name，或 gitee:owner/name', hint: 'GitHub 写 owner/name；Gitee 写 gitee:owner/name；GitLab 写 gitlab:group/proj（自建实例用 gitlab:host/group/proj）；HikLink 写 hiklink:会话编号' },
       // PR 响应监控（Task 6）：类型本身跟仓库走，所以不 advanced；后三项只在 PR 类型下出现。
       { key: 'watchKind', label: '监控类型', kind: 'segmented', options: [
         // 两条路的语义完全不同：左边是「别人提给我们、我们来处理」，右边是「我们提给别人、等别人回」。

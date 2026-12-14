@@ -146,6 +146,7 @@
         "format",
         "goal",
         "ignoreLabels",
+        "includeSelf",
         "intervalSec",
         "isolateKeepDays",
         "isolated",

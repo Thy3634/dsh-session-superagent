@@ -31,6 +31,7 @@
 ## 能做什么
 
 - **盯 GitHub / Gitee / GitLab（含自建实例）** — 一条会话可以守多个仓库，各自配置间隔、过滤和时段；GitLab 这一轮支持 issue 守与 `watch_ack`（MR 评审监控下一阶段）。
+- **盯 HikLink 会话（消息源）** — 写 `hiklink:会话编号`，新消息就唤醒会话；`watch_ack` 带 `note + comment:true` 时把回复作为一条消息发回去。
 - **叫醒会话** — 只在空闲时注入，不污染正在输入的内容。
 - **带规则办事** — 唤醒消息带仓库、条目、目标和你配置的过滤条件。
 - **收口** — `watch_ack` 打「已处理」标签，同一条不会反复叫醒。
@@ -184,6 +185,26 @@ https://iris.corp.example/group/project/-/issues/8  # 域名不含 gitlab 的自
   Merge Request 评审监控**还没做** —— `watch_pr_start` 遇到 GitLab 写法会当场拒绝并说明，
   不会静默建一条每轮 404 的死守。
 
+## HikLink（消息源）
+
+```text
+hiklink:20420220222112685     # 会话编号（HikLink 里打开会话，地址栏 / 详情里的 chatNo）
+```
+
+- **它不是仓库**：没有 issue/PR、没有标签、没有评论接口。条目就是会话里的消息，编号用消息的 `seqId`
+  （会话内单调递增），所以 `watch_ack` 的 `number` 填消息序号。
+- **怎么取票**：复用 `dsh-hik-sso` 保存的登录态换 HikLink token；没有的话在面板「凭证 → HikLink」
+  填 token，或先在本机登录一次 HiWork 让口令落进 `~/.dsh/integrations/dsh-hiklink/`。
+  token 只在内存里，**永不落盘**；17 小时过期，下一次轮询会自动重换。
+- **建守不回溯**：新守以当前最大序号为基线，只投递**之后**的新消息 —— 建守那一刻不会把历史全投给你。
+- **限流**：HikLink 对轮询很敏感（实测 15 秒一次连续 12 次就被 `70003` 封到 2 分钟以上）。
+  间隔最小仍是 30 秒，但**建议 60 秒以上**；被限流时这一轮只等 60 秒再试，不推进水位、不丢消息。
+- **谁的消息算**：群聊里**自己发的不算** —— `watch_ack` 的回复会作为新消息回来，不过滤就会自己叫醒自己；
+  文件传输助手这类「只有自己」的会话默认算（否则建完永远不叫醒），要强制放开用
+  `watch_start({ includeSelf: true })`。
+- **ack 语义**：默认只记一笔（本地水位 + 「上次怎么处理的」），不发任何请求；
+  带 `comment: true` 才真的发一条消息（`note` 就是消息正文，1~2000 字），真人看到的是原话，不带任何机器标记。
+
 ## 安全与限制
 
 - **凭证不出插件**：通过已登录的 `gh` / Gitee token / 按 host 存的 GitLab 令牌调用，返回统一脱敏；`/state` 只回「配没配」，不回令牌。
@@ -211,7 +232,7 @@ https://iris.corp.example/group/project/-/issues/8  # 域名不含 gitlab 的自
 
 ## 验证
 
-当前共 1695 项单测；以下为 2.0.0 大版本以来的验证记录：20 房边界、11 项 UI 静态审计。隔离 preflight **exit 0：41 PASS + 3 个预期 SKIP**，profile 0 漂移；2.0.1 headless 实例启动、重挂 interval 与工具注册通过。新导航真实 Chromium **18/18**：旧中栏缺席、会话隔离、全局目标会话新建、头部 pressed/toggle/Tooltip、键盘、双主题与 700px 完整矩阵通过。两组双盲均已签收：核心 25 请求与 10 类跨会话写保护零发现，UI 原四项复核全部 CLOSED。用户已确认整版 UI 并允许推实验仓；已合入主仓 main，tag / Release / npm 同批发。
+当前共 1707 项单测；以下为 2.0.0 大版本以来的验证记录：20 房边界、11 项 UI 静态审计。隔离 preflight **exit 0：41 PASS + 3 个预期 SKIP**，profile 0 漂移；2.0.1 headless 实例启动、重挂 interval 与工具注册通过。新导航真实 Chromium **18/18**：旧中栏缺席、会话隔离、全局目标会话新建、头部 pressed/toggle/Tooltip、键盘、双主题与 700px 完整矩阵通过。两组双盲均已签收：核心 25 请求与 10 类跨会话写保护零发现，UI 原四项复核全部 CLOSED。用户已确认整版 UI 并允许推实验仓；已合入主仓 main，tag / Release / npm 同批发。
 
 ### 贡献归属门禁
 

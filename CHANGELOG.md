@@ -5,6 +5,27 @@
 
 ## [2.0.123] - 2026-12-11
 
+### Added：HikLink 会话成为第四个数据源（消息源）
+
+**背景**：HikLink 是团队日常沟通的主场，很多「需要动手」的请求先在群里出现。
+以前只能靠人盯，或者事后补录。
+
+**这一版支持**：
+
+- 写法 `hiklink:<chatNo>`，面板仓库字段与 `watch_start` 都认；id 是 `hiklink:<chatNo>#<sessionId>`。
+- 轮询：调 HikLink 原生 HTTP API（`/im/chat/:chatNo` 取 `maxId`，`/im/messages` 读增量窗口），
+  条目映射成 issue 形状（`number` = `seqId`），复用既有的判定、上限、会话存活、投递与水位管线。
+- 首次轮询只建基线，不把会话历史整段投一遍；水位只在**真的送达之后**推进，限流/忙/失败一律不动。
+- 自己发的消息按 uid 过滤（`watch_ack` 的回复不会叫醒自己）；文件传输助手这类只有自己的会话默认放开
+  （否则建完永不叫醒），也可 `watch_start({ includeSelf: true })` 强制放开。被限流时只等 60 秒，不丢消息。
+- `watch_ack`：默认只记一笔、不发请求；`note + comment:true` 才把 `note` 作为消息发回会话，
+  且不加 outbox 幂等标记（HikLink 没有评论可回读，标记只会让真人看到 HTML 注释）。
+- 接口形状：`watch_start` 新增 `includeSelf`（仅 HikLink 有意义，默认 false），契约快照已同步。
+- 取票复用 `dsh-hik-sso` 的登录态（kept-password → RSA NO_PADDING 登录），token 只在内存、17 小时自动重换；
+  面板「凭证」可手工填 token。`scripts/hiklink-smoke.mjs` 是真实探测入口（只打 1~2 次接口）。
+
+**明确不支持**：评论、标签、ETag（HikLink 都没有）；会话编号写错时建守会警告但不会静默改成别的源。
+
 ### Added：GitLab（含自建实例）成为第三个数据源（issue #210，第一阶段）
 
 **背景**：团队仓库在自建 GitLab 上。以前 `parseRepoSpec` 只认 `github.com` / `gitee.com`，
