@@ -5,8 +5,8 @@
 <h1 align="center">dsh-session-superagent</h1>
 
 <p align="center">
-  给 DSH 会话装一条主理鱼：仓库有动静时叫醒你，<br />
-  醒来后按仓库规则把事办了。
+  给 DSH 会话装一条主理鱼：仓库或 HikLink 会话有动静时叫醒你，<br />
+  醒来后按规则把事办了。
 </p>
 
 <p align="center">
@@ -14,6 +14,10 @@
   <a href="https://www.npmjs.com/package/dsh-session-superagent"><img src="https://img.shields.io/npm/v/dsh-session-superagent?color=4D6BFE" alt="npm"></a>
   <img src="https://img.shields.io/badge/license-MIT-4D6BFE" alt="license">
 </p>
+
+> **这不是上游的镜像。** 本仓库是 [MYCF711/dsh-session-superagent](https://github.com/MYCF711/dsh-session-superagent) 的 fork，
+> 在它之上做 **HikLink 适配定制**：把 HikLink 会话接成第四家消息源（`hiklink:<chatNo>`）。
+> 上游的功能与文档保持原样，差异与同步方式见[本仓库与上游的差异](#本仓库与上游的差异)。
 
 ## 一条大肥鱼的自述
 
@@ -194,6 +198,25 @@ https://iris.corp.example/group/project/-/issues/8  # 域名不含 gitlab 的自
 - **轮询有延迟**：延迟等于轮询间隔，不是 webhook。
 - **服务端改动要重载宿主**：客户端热重载只覆盖界面。
 - **真实读屏 / 触摸 / 长驻**：还没有全部在真机验完。
+
+## 本仓库与上游的差异
+
+本仓库是 [MYCF711/dsh-session-superagent](https://github.com/MYCF711/dsh-session-superagent) 的 fork，
+**不是**镜像：在上游功能不变的前提下做 **HikLink 适配定制**。
+
+- **HikLink 消息源（本仓库新增）**：HikLink 会话就是数据源，写法 `hiklink:<chatNo>`，新消息唤醒会话；
+  `watch_ack` 带 `note + comment:true` 时把回复作为一条消息发回会话。
+  连接层（设备号、`NO_PADDING` 登录、复用 kept-password、token 只放内存、17 小时自动换票）、
+  轮询（首次只建基线、增量窗口、限流退避、自己发的消息过滤）与面板都在本仓库实现，
+  用法见下面「HikLink（消息源）」一节。
+- **其余与上游一致**：GitHub / Gitee / GitLab 三家的守、唤醒、水位、房间与面板逻辑不分叉；
+  HikLink 相关改动先在 `feat/hiklink-source` 分支开发和验收，合入 `main` 后成为主线能力。
+- **上游同步**：以「上游仓库 + 本仓库的定制提交」方式维护，不反向推送上游。
+  需要跟上上游时 `git remote add upstream https://github.com/MYCF711/dsh-session-superagent.git`，
+  再 `git fetch upstream && git rebase upstream/main`。
+- **反馈**：定制相关（HikLink 连接、消息源、面板）的 issue / PR 提到本仓库；
+  纯上游问题回上游仓库，免得两边各修一半。
+- **内网分发**：以 [iris 仓库](https://iris.hikvision.com.cn/yingyiyang/dsh-session-superagent) 为准。
 
 ## 相关项目
 
